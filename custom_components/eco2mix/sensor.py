@@ -1,6 +1,7 @@
 """Support for éCO2mix sensors."""
 
 from dataclasses import dataclass
+from datetime import datetime
 import logging
 from typing import Any
 
@@ -11,15 +12,18 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfPower
-from homeassistant.core import HomeAssistant
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.typing import StateType
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import Eco2mixConfigEntry
-from .const import DOMAIN
+from .const import DOMAIN, JP_AREAS, JP_REGULATED_TARIFFS
 from .coordinator import Eco2mixDataUpdateCoordinator
+from .jepx_coordinator import JepxDataUpdateCoordinator, get_jepx
+from .jepx_parser import JEPX_AREAS, JST, next_slot, spot_view
 from .jp_coordinator import JapanDataUpdateCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -232,11 +236,18 @@ async def async_setup_entry(
 
     if isinstance(coordinator, JapanDataUpdateCoordinator):
         # Uniquement les mesures que la zone publie (pas d'entité toujours indisponible).
-        async_add_entities(
+        entities: list[SensorEntity] = [
             JapanSensor(coordinator, description)
             for description in JAPAN_SENSOR_TYPES
             if description.key in coordinator.data["available"]
-        )
+        ]
+        # Tarif réglementé : statique, toutes zones. Prix spot : zones JEPX
+        # seulement (Okinawa n'en a pas), coordinateur partagé et séparé.
+        entities.append(JapanRegulatedPriceSensor(coordinator.area))
+        jepx = get_jepx(hass)
+        if jepx is not None and coordinator.area in JEPX_AREAS:
+            entities.append(JapanSpotPriceSensor(jepx, coordinator.area))
+        async_add_entities(entities)
         return
 
     async_add_entities(
@@ -294,6 +305,19 @@ JAPAN_SENSOR_TYPES: tuple[JapanSensorEntityDescription, ...] = (
 )
 
 
+def _jp_device_info(area: str) -> DeviceInfo:
+    """Appareil « Denki Yoho <zone> », commun à tous les capteurs de la zone."""
+    info = JP_AREAS[area]
+    return DeviceInfo(
+        entry_type=DeviceEntryType.SERVICE,
+        identifiers={(DOMAIN, f"jp_{area}")},
+        manufacturer=info["utility"],
+        name=f"Denki Yoho {info['name_en']}",
+        model="でんき予報 (CSV)",
+        configuration_url=info["page"],
+    )
+
+
 class JapanSensor(CoordinatorEntity[JapanDataUpdateCoordinator], SensorEntity):
     """Capteur でんき予報 d'une zone japonaise."""
 
@@ -307,17 +331,9 @@ class JapanSensor(CoordinatorEntity[JapanDataUpdateCoordinator], SensorEntity):
     ) -> None:
         """Initialize."""
         super().__init__(coordinator)
-        info = coordinator.area_info
         self.entity_description = description
         self._attr_unique_id = f"eco2mix-jp-{coordinator.area}-{description.key}"
-        self._attr_device_info = DeviceInfo(
-            entry_type=DeviceEntryType.SERVICE,
-            identifiers={(DOMAIN, f"jp_{coordinator.area}")},
-            manufacturer=info["utility"],
-            name=f"Denki Yoho {info['name_en']}",
-            model="でんき予報 (CSV)",
-            configuration_url=info["page"],
-        )
+        self._attr_device_info = _jp_device_info(coordinator.area)
 
     @property
     def native_value(self) -> StateType:
@@ -339,6 +355,114 @@ class JapanSensor(CoordinatorEntity[JapanDataUpdateCoordinator], SensorEntity):
                 value.isoformat() if hasattr(value, "isoformat") else value
             )
         return attrs
+
+
+class JapanSpotPriceSensor(CoordinatorEntity[JepxDataUpdateCoordinator], SensorEntity):
+    """Prix spot JEPX (エリアプライス) du créneau de 30 min courant d'une zone."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "jp_spot_price"
+    _attr_native_unit_of_measurement = "JPY/kWh"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    # Listes de 48 créneaux : inutiles dans l'historique.
+    _unrecorded_attributes = frozenset({"today", "tomorrow"})
+
+    def __init__(self, coordinator: JepxDataUpdateCoordinator, area: str) -> None:
+        """Initialize."""
+        super().__init__(coordinator)
+        self._area = area
+        self._attr_unique_id = f"eco2mix-jp-{area}-spot_price"
+        self._attr_device_info = _jp_device_info(area)
+        self._unsub_slot: CALLBACK_TYPE | None = None
+
+    async def async_added_to_hass(self) -> None:
+        """Programme les changements d'état aux frontières de créneau (JST)."""
+        await super().async_added_to_hass()
+        self._schedule_next_slot()
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Annule la programmation."""
+        if self._unsub_slot is not None:
+            self._unsub_slot()
+            self._unsub_slot = None
+        await super().async_will_remove_from_hass()
+
+    @callback
+    def _schedule_next_slot(self) -> None:
+        self._unsub_slot = async_track_point_in_utc_time(
+            self.hass, self._slot_changed, next_slot(datetime.now(JST))
+        )
+
+    @callback
+    def _slot_changed(self, _now: datetime) -> None:
+        """Nouveau créneau : l'état change même sans nouvelle donnée."""
+        self._schedule_next_slot()
+        self.async_write_ha_state()
+
+    def _view(self) -> dict[str, Any]:
+        return spot_view(self.coordinator.data or {}, self._area, datetime.now(JST))
+
+    @property
+    def native_value(self) -> StateType:
+        """Prix (JPY/kWh) du créneau courant."""
+        return self._view()["price"]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Créneau, prix système, statistiques du jour et du lendemain."""
+        view = self._view()
+        attrs: dict[str, Any] = {
+            "area": self._area,
+            "slot_start": view["slot_start"].isoformat(),
+            "slot_end": view["slot_end"].isoformat(),
+            "system_price": view["system_price"],
+        }
+        for day in ("today", "tomorrow"):
+            summary = view[day]
+            for stat in ("min", "max", "average"):
+                attrs[f"{day}_{stat}"] = summary[stat]
+            attrs[day] = summary["slots"]
+        return attrs
+
+
+class JapanRegulatedPriceSensor(SensorEntity):
+    """Tarif réglementé de détail (規制料金) d'une zone : prix de la 1re tranche."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "jp_regulated_price"
+    _attr_native_unit_of_measurement = "JPY/kWh"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, area: str) -> None:
+        """Initialize."""
+        self._area = area
+        self._tariff = JP_REGULATED_TARIFFS[area]
+        self._attr_unique_id = f"eco2mix-jp-{area}-regulated_price"
+        self._attr_device_info = _jp_device_info(area)
+
+    @property
+    def native_value(self) -> StateType:
+        """Prix (JPY/kWh) de la première tranche."""
+        return self._tariff["tiers"][0][1]
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Société de vente, plan, tranches, minimum, date d'application, source."""
+        tariff = self._tariff
+        return {
+            "area": self._area,
+            "retailer": tariff["retailer"],
+            "plan": tariff["plan"],
+            "tiers": [
+                {"up_to_kwh": limit, "price": price} for limit, price in tariff["tiers"]
+            ],
+            "minimum_charge": tariff["minimum_charge"],
+            "minimum_kwh": tariff["minimum_kwh"],
+            "effective": tariff["effective"],
+            "source_url": tariff["source"],
+            "excludes": ["燃料費調整額", "再エネ賦課金"],
+        }
 
 
 class Eco2mixSensor(CoordinatorEntity[Eco2mixDataUpdateCoordinator], SensorEntity):

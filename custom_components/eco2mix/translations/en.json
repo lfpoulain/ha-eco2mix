@@ -125,6 +125,12 @@
       },
       "jp_wind": {
         "name": "Wind production"
+      },
+      "jp_spot_price": {
+        "name": "JEPX spot price"
+      },
+      "jp_regulated_price": {
+        "name": "Regulated tariff (first tier)"
       }
     }
   }

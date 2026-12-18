@@ -105,6 +105,12 @@
       },
       "jp_wind": {
         "default": "mdi:wind-turbine"
+      },
+      "jp_spot_price": {
+        "default": "mdi:cash-clock"
+      },
+      "jp_regulated_price": {
+        "default": "mdi:cash"
       }
     }
   }

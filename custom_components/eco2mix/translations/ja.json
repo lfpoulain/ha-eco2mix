@@ -47,6 +47,12 @@
       },
       "jp_wind": {
         "name": "風力発電実績"
+      },
+      "jp_spot_price": {
+        "name": "JEPXスポット価格"
+      },
+      "jp_regulated_price": {
+        "name": "規制料金（第1段階）"
       }
     }
   }

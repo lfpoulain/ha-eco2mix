@@ -125,6 +125,12 @@
       },
       "jp_wind": {
         "name": "Production éolienne"
+      },
+      "jp_spot_price": {
+        "name": "Prix spot JEPX"
+      },
+      "jp_regulated_price": {
+        "name": "Tarif réglementé (1re tranche)"
       }
     }
   }

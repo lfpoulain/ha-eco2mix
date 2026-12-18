@@ -118,6 +118,13 @@ Un capteur n'est créé que si la zone publie la mesure correspondante.
 
 Attributs : `area`, `source_url`, `csv_updated` (heure de mise à jour de l'en-tête du CSV, JST), et l'heure/le créneau de la mesure. Les CSV sont découpés en blocs lus **par nom de colonne** (jamais par numéro de ligne) ; les blocs « 翌日 » (lendemain) sont ignorés. Le rafraîchissement est de 5 minutes.
 
+### Prix de l'électricité (JEPX et tarif réglementé)
+
+Deux capteurs de prix s'ajoutent à l'appareil de chaque zone (unités JPY/kWh, sans classe d'appareil monétaire) :
+
+- **Prix spot JEPX** (エリアプライス) : prix du créneau de 30 minutes courant (heure japonaise), lu dans `https://www.jepx.jp/js/csv_read.php?dir=spot_summary&file=spot_summary_{année}.csv`. Le fichier (~1,6 Mo) est téléchargé **une seule fois** pour toutes les zones, toutes les heures au plus ; les prix du lendemain sont publiés vers 10 h JST. Attributs : `slot_start`, `slot_end`, `system_price`, `today_min/max/average`, `tomorrow_min/max/average` (vides tant que demain n'est pas publié), et les listes `today` / `tomorrow` (exclues de l'historique). **Okinawa n'a pas de prix JEPX : aucun capteur spot pour cette zone.** Un échec JEPX rend seulement ce capteur indisponible. Le fichier `spot_summary_{année}` couvre l'année fiscale (avril à mars).
+- **Tarif réglementé (1re tranche)** (規制料金) : prix de la 1re tranche du plan de base de la société de vente de la zone (ex. 従量電灯B), avec les tranches, le minimum mensuel (plans A), la date d'application et la source en attributs. Valeurs TTC, **hors 燃料費調整額 et 再エネ賦課金**. Table statique relevée le **2026-12-18** (`JP_REGULATED_TARIFFS` dans `const.py`) : à revoir à chaque révision tarifaire.
+
 ### Limites
 
 - Il n'y a **pas de mix de production par filière** (nucléaire, gaz, charbon…) en temps réel au Japon : les données publiques sont différées. Seuls le solaire (et l'éolien à Tohoku) sont fournis.
@@ -137,6 +144,8 @@ Le parseur (`custom_components/eco2mix/jp_parser.py`) n'a aucune dépendance à 
 ### English summary
 
 Japan support: pick "日本 / Japon" when adding the integration, then one of the 10 general transmission areas (Hokkaido, Tohoku, Tokyo/TEPCO, Chubu, Hokuriku, Kansai, Chugoku, Shikoku, Kyushu, Okinawa). One config entry per area; France stays limited to one entry. Data comes from each utility's official **でんき予報** CSV (Shift_JIS, 万kW converted to MW), polled every 5 minutes with `aiohttp`. Sensors (created only if the area publishes them): current consumption, forecast, supply capacity, utilization rate, forecast peak demand, supply capacity at peak, reserve margin at peak, solar output (and wind output for Tohoku). There is no real-time generation mix by fuel type in Japan (public data is delayed). Data © each utility listed above (出典: 各一般送配電事業者「でんき予報」).
+
+Price sensors (same device per area, JPY/kWh): **JEPX spot price** (エリアプライス, current 30-minute slot in JST, one shared download of the yearly CSV per hour at most, next-day prices around 10:00 JST; **no spot sensor for Okinawa**, which has no JEPX price) and **Regulated tariff (first tier)** (規制料金, static table checked on 2026-12-18, tax included, **excluding 燃料費調整額 and 再エネ賦課金**).
 
 ## ❓ Dépannage
 

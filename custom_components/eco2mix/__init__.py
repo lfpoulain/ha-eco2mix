@@ -9,6 +9,8 @@ from homeassistant.const import Platform
 from homeassistant.const import UnitOfTime
 
 from .coordinator import Eco2mixDataUpdateCoordinator
+from .jepx_coordinator import async_acquire_jepx, async_release_jepx
+from .jepx_parser import JEPX_AREAS
 from .jp_coordinator import JapanDataUpdateCoordinator
 from .const import (
     CONF_AREA,
@@ -60,6 +62,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     entry.runtime_data = coordinator
 
+    if source == SOURCE_JAPAN and entry.data[CONF_AREA] in JEPX_AREAS:
+        # Coordinateur JEPX partagé entre les entrées (Okinawa n'a pas de prix spot).
+        await async_acquire_jepx(hass, entry)
+
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 
     entry.async_on_unload(entry.add_update_listener(update_listener))
@@ -70,6 +76,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+    if unload_ok and entry.data.get(CONF_SOURCE) == SOURCE_JAPAN:
+        await async_release_jepx(hass, entry)
 
     return unload_ok
 
