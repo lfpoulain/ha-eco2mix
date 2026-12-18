@@ -169,7 +169,7 @@ JP_REGULATED_TARIFFS: dict[str, dict[str, Any]] = {
         "minimum_kwh": 15,
         "tiers": [(120, 20.89), (300, 26.29), (None, 29.27)],
         "effective": "2026-11-01",
-        "source": "https://www.kepco.co.jp/corporate/pr/2026/pdf/20260929_3j.pdf",
+        "source": "https://kepco.jp/ryokin/menu/dento_a/",
     },
     "chugoku": {
         "retailer": "中国電力",
